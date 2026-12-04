@@ -1,0 +1,65 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>VoxDock</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#1b1f2a;--mute:#6b7280;--acc:#2f5bea;--ok:#13805a;--warn:#b45309;--bd:#e3e6ee}
+@media(prefers-color-scheme:dark){:root{--bg:#10131a;--card:#181c26;--ink:#eef0f6;--mute:#9aa3b5;--acc:#6b8cff;--ok:#4cc99a;--warn:#f0a450;--bd:#2a3040}}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--bd);background:var(--card)}
+h1{font-size:18px;margin:0}main{display:grid;grid-template-columns:1.2fr 1fr;gap:14px;padding:14px;max-width:1200px;margin:auto}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}
+h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:0 0 10px}
+button{font:inherit;border:0;border-radius:8px;padding:9px 14px;background:var(--acc);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--bd)}button.live{background:#c62828}
+#log{height:300px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.b{padding:8px 11px;border-radius:10px;max-width:88%}.u{background:var(--acc);color:#fff;align-self:flex-end}.a{background:var(--bg);border:1px solid var(--bd)}
+.row{display:flex;gap:8px;margin-top:10px}input{flex:1;font:inherit;padding:9px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--ink)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.chips button{font-size:12px;padding:5px 9px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:5px 4px;border-bottom:1px solid var(--bd)}
+.tag{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--bd)}.ok{color:var(--ok)}.warn{color:var(--warn)}
+pre{margin:0;white-space:pre-wrap;font-size:13px}#st{color:var(--mute);font-size:13px}
+</style></head><body>
+<header><h1>VoxDock <span id="st">· idle</span></h1><button id="mic">Start voice</button></header>
+<main>
+<section class="card"><h2>Voice workspace</h2><div id="log"></div>
+<div class="row"><input id="txt" placeholder="Type a command if the mic is unavailable"><button id="send" class="ghost">Send</button></div>
+<div class="chips" id="chips"></div></section>
+<section><div class="card"><h2>Transaction preview</h2><pre id="prev">Waiting for a command…</pre></div>
+<div class="card" style="margin-top:14px"><h2>Exceptions &amp; approvals</h2><div id="exc">None</div></div></section>
+<section class="card"><h2>Stock</h2><table id="stock"></table></section>
+<section class="card"><h2>Audit log</h2><table id="audit"></table></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let ws,mic,out,playT=0,srcs=[],last="";
+const EX=["Receive 40 units of 4471 against PO 45002318, two cartons damaged, bin A-12",
+"PO 45002318 ke against 4471 ke 40 units receive karo, bin A-12","Receive 80 of 4471 against PO 45002318 bin A-12","How do I handle damaged goods?","Yes"];
+EX.forEach(t=>{const b=document.createElement("button");b.className="ghost";b.textContent=t.length>34?t.slice(0,32)+"…":t;b.onclick=()=>sendText(t);$("chips").append(b)});
+const worklet=`class P extends AudioWorkletProcessor{constructor(){super();this.b=[]}process(i){const c=i[0][0];if(c){for(const s of c)this.b.push(s);if(this.b.length>=2048){const o=new Int16Array(this.b.length);this.b.forEach((s,k)=>o[k]=Math.max(-1,Math.min(1,s))*32767);this.port.postMessage(o.buffer);this.b=[]}}return true}}registerProcessor('pcm',P)`;
+function bubble(role,t){const l=$("log");if(role!==last||!l.lastChild){const d=document.createElement("div");d.className="b "+(role=="u"?"u":"a");l.append(d)}l.lastChild.textContent+=t;last=role;l.scrollTop=1e9}
+function play(buf){const i=new Int16Array(buf),f=new Float32Array(i.length);i.forEach((s,k)=>f[k]=s/32768);
+const ab=out.createBuffer(1,f.length,24000);ab.copyToChannel(f,0);const s=out.createBufferSource();s.buffer=ab;s.connect(out.destination);
+playT=Math.max(playT,out.currentTime);s.start(playT);playT+=ab.duration;srcs.push(s);s.onended=()=>srcs=srcs.filter(x=>x!==s)}
+function render(s){$("stock").innerHTML="<tr><th>Material</th><th>Bin</th><th>Qty</th></tr>"+s.stock.map(r=>`<tr><td>${r.material}</td><td>${r.bin}</td><td>${r.qty}</td></tr>`).join("");
+$("audit").innerHTML=s.audit.map(a=>`<tr><td>${a.ts}</td><td>${a.event}</td></tr>`).join("");
+const ex=s.exceptions;$("exc").innerHTML=ex.length?ex.map(e=>`<div style="margin-bottom:8px"><span class="tag ${e.status=="pending_approval"?"warn":"ok"}">${e.status}</span> ${e.details}
+${e.status=="pending_approval"?`<button onclick="appr('${e.id}')" style="margin-left:6px">Supervisor approve</button>`:""}</div>`).join(""):"None"}
+async function refresh(){render(await (await fetch("/api/state")).json())}
+async function appr(id){await fetch("/api/approve/"+id,{method:"POST"});refresh()}
+function handle(m){if(m.type=="user")bubble("u",m.text);else if(m.type=="agent")bubble("a",m.text);else if(m.type=="turn")last="";
+else if(m.type=="interrupted"){srcs.forEach(s=>{try{s.stop()}catch(e){}});srcs=[];playT=0}
+else if(m.type=="state")render(m.state);else if(m.type=="error")bubble("a","⚠ "+m.text);
+else if(m.type=="tool"){const r=m.result;$("prev").textContent=m.name+"\n"+JSON.stringify(m.args,null,1)+"\n→ "+(r.status||JSON.stringify(r))}}
+function connect(){return new Promise(res=>{if(ws&&ws.readyState==1)return res();
+ws=new WebSocket((location.protocol=="https:"?"wss://":"ws://")+location.host+"/ws");ws.binaryType="arraybuffer";
+ws.onopen=()=>{$("st").textContent="· connected";res()};ws.onclose=()=>{$("st").textContent="· idle";$("mic").textContent="Start voice";$("mic").classList.remove("live")};
+ws.onmessage=e=>typeof e.data=="string"?handle(JSON.parse(e.data)):play(e.data);
+out=out||new AudioContext({sampleRate:24000})})}
+async function sendText(t){await connect();bubble("u",t);last="";ws.send(JSON.stringify({text:t}))}
+$("send").onclick=()=>{if($("txt").value){sendText($("txt").value);$("txt").value=""}};
+$("mic").onclick=async()=>{if(mic){mic.close();mic=null;ws&&ws.close();return}
+await connect();const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+mic=new AudioContext({sampleRate:16000});await mic.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet],{type:"application/javascript"})));
+const n=new AudioWorkletNode(mic,"pcm");n.port.onmessage=e=>ws.readyState==1&&ws.send(e.data);mic.createMediaStreamSource(st).connect(n);
+$("mic").textContent="Stop";$("mic").classList.add("live");$("st").textContent="· listening"};
+refresh();
+</script></body></html>
